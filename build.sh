@@ -1956,6 +1956,11 @@ pick_defconfig() {
       DEFCONFIG="$hint"
       return 0
     fi
+    # MTK GKI 树 (如 corot-t-oss) 把机型片段放在 kernel/configs/<机型>.config, 不在 arch/arm64/configs 下
+    if [ -f "kernel/configs/$hint" ]; then
+      DEFCONFIG="$hint"
+      return 0
+    fi
     if [[ "$hint" == *[*?]* ]]; then
       local -a g=()
       while IFS= read -r f; do g+=("$f"); done < <(cd arch/arm64/configs && ls $hint 2>/dev/null)
@@ -1975,6 +1980,12 @@ pick_defconfig() {
   while IFS= read -r f; do
     found+=("${f#arch/arm64/configs/}")
   done < <(find arch/arm64/configs -maxdepth 3 -type f -name "*${SEL_DEVICE_ID}*" 2>/dev/null | sort)
+  if (( ${#found[@]} == 0 )); then
+    # 兼容 kernel/configs/<机型>.config (MTK GKI 树)
+    while IFS= read -r f; do
+      found+=("$f")
+    done < <(find kernel/configs -maxdepth 1 -type f -name "*${SEL_DEVICE_ID}*.config" 2>/dev/null | sort)
+  fi
   if (( ${#found[@]} == 1 )); then DEFCONFIG="${found[0]}"; return 0; fi
   if (( ${#found[@]} > 1 )); then
     for f in "${found[@]}"; do
@@ -1992,6 +2003,9 @@ pick_defconfig() {
   while IFS= read -r f; do
     all+=("${f#arch/arm64/configs/}")
   done < <(find arch/arm64/configs -maxdepth 2 -type f \( -name "*_defconfig" -o -name "*.config" \) 2>/dev/null | sort)
+  while IFS= read -r f; do
+    all+=("$f")
+  done < <(find kernel/configs -maxdepth 1 -type f -name "*.config" 2>/dev/null | sort)
   if (( ${#all[@]} == 0 )); then die "未找到任何 defconfig/.config 文件, 无法确定内核配置"; fi
   if ! sel="$(menu_select "未能自动匹配 defconfig, 请手动选择:" "${all[@]}")"; then exit 0; fi
   DEFCONFIG="${all[$((sel-1))]}"
@@ -2092,11 +2106,19 @@ make_config() {
   # 通常不足 200 行), 厂家构建脚本会把它合并到基础 defconfig (GKI 树为 gki_defconfig)。
   # 直接把片段当完整 .config 用会得到与厂家意图不符的配置; 且 gki_defconfig 含 FULL LTO/KASAN/DWARF,
   # 在 2 核 7GB runner 上极易超时, 因此合并后裁剪这些调试级选项。
-  local is_fragment=0 cfg_lines=0
+  local is_fragment=0 cfg_lines=0 CFG_FILE=""
+  # 配置文件解析: 先按 arch/arm64/configs/<hint>, 再按内核根目录相对路径 (如 kernel/configs/corot.config),
+  # 最后按 kernel/configs/<hint>。MTK GKI 树 (corot-t-oss 等) 的机型片段不在 arch/arm64/configs 下。
   if [ -f "arch/arm64/configs/$DEFCONFIG" ]; then
-    cfg_lines=$(grep -c '^CONFIG' "arch/arm64/configs/$DEFCONFIG" 2>/dev/null) || true
-    [ -z "$cfg_lines" ] && cfg_lines=0
+    CFG_FILE="arch/arm64/configs/$DEFCONFIG"
+  elif [ -f "$DEFCONFIG" ]; then
+    CFG_FILE="$DEFCONFIG"
+  elif [ -f "kernel/configs/$DEFCONFIG" ]; then
+    CFG_FILE="kernel/configs/$DEFCONFIG"
   fi
+  [ -n "$CFG_FILE" ] || die "找不到配置文件: $DEFCONFIG (arch/arm64/configs/ 与 kernel/configs/ 均不存在)"
+  cfg_lines=$(grep -c '^CONFIG' "$CFG_FILE" 2>/dev/null) || true
+  [ -z "$cfg_lines" ] && cfg_lines=0
   case "$DEFCONFIG" in
     *consolidate.config|*_QGKI.config|*_GKI.config|*.fragment) is_fragment=1 ;;
   esac
@@ -2109,7 +2131,7 @@ make_config() {
   # 后续 KSU 的 sepolicy.h → security/selinux/include/security.h 链因 flask.h 未生成而断掉 (run #35/#36)。
   if [ "$is_fragment" = 0 ] && [ "$cfg_lines" -ge 200 ] && [ "$cfg_lines" -lt 400 ] \
      && [ -f arch/arm64/configs/gki_defconfig ] \
-     && ! grep -q '^CONFIG_SECURITY_SELINUX=y' "arch/arm64/configs/$DEFCONFIG" 2>/dev/null; then
+     && ! grep -q '^CONFIG_SECURITY_SELINUX=y' "$CFG_FILE" 2>/dev/null; then
     is_fragment=1
     info "该配置缺少基础核心项且树内带 gki_defconfig, 按片段配置合并处理: $DEFCONFIG"
   fi
@@ -2123,7 +2145,7 @@ make_config() {
     fi
     if [ -z "$base_cfg" ]; then
       warn "未找到基础 defconfig, 退回直接使用片段配置: $DEFCONFIG"
-      cp "arch/arm64/configs/$DEFCONFIG" "$OUT_DIR/.config"
+      cp "$CFG_FILE" "$OUT_DIR/.config"
       if ! "${MK[@]}" olddefconfig >>"$LOG_FILE" 2>&1; then
         die_log "$LOG_FILE" "olddefconfig 失败"
       fi
@@ -2137,8 +2159,8 @@ make_config() {
       # 驱动/依赖开关, 最终 vmlinux 链接报 undefined reference to qcom_smem_get 等 (run #62 veux)。
       local -a frag_list=()
       local ddir dbase stem sib
-      ddir="$(dirname "$DEFCONFIG")"
-      dbase="$(basename "$DEFCONFIG")"
+      ddir="$(dirname "$CFG_FILE")"
+      dbase="$(basename "$CFG_FILE")"
       case "$dbase" in
         *_QGKI.config)     stem="${dbase%_QGKI.config}" ;;
         *_GKI.config)      stem="${dbase%_GKI.config}" ;;
@@ -2148,12 +2170,12 @@ make_config() {
       esac
       if [ -n "$stem" ]; then
         sib="$ddir/${stem}_GKI.config"
-        if [ -f "arch/arm64/configs/$sib" ] && [ "$sib" != "$DEFCONFIG" ]; then
-          frag_list+=("arch/arm64/configs/$sib")
+        if [ -f "$sib" ] && [ "$sib" != "$CFG_FILE" ]; then
+          frag_list+=("$sib")
           info "  追加同机型基础片段: $sib"
         fi
       fi
-      frag_list+=("arch/arm64/configs/$DEFCONFIG")
+      frag_list+=("$CFG_FILE")
       if KCONFIG_CONFIG="$OUT_DIR/.config" bash scripts/kconfig/merge_config.sh -m "$OUT_DIR/.config" "${frag_list[@]}" >>"$LOG_FILE" 2>&1; then
         ok "片段配置合并完成 (${#frag_list[@]} 个片段)"
       else
@@ -2173,7 +2195,7 @@ make_config() {
       die_log "$LOG_FILE" "defconfig 生成失败: $DEFCONFIG"
     fi
   else
-    cp "arch/arm64/configs/$DEFCONFIG" "$OUT_DIR/.config"
+    cp "$CFG_FILE" "$OUT_DIR/.config"
     if ! "${MK[@]}" olddefconfig >>"$LOG_FILE" 2>&1; then
       die_log "$LOG_FILE" "olddefconfig 失败"
     fi

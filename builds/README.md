@@ -30,6 +30,7 @@
 | chenfeng | v1 | [builds/chenfeng/v1.sh](builds/chenfeng/v1.sh) |
 | chopin | v1 | [builds/chopin/v1.sh](builds/chopin/v1.sh) |
 | cmi | v1 | [builds/cmi/v1.sh](builds/cmi/v1.sh) |
+| corot | v1 | [builds/corot/v1.sh](builds/corot/v1.sh) |
 | courbet | v1 | [builds/courbet/v1.sh](builds/courbet/v1.sh) |
 | creek | v1 | [builds/creek/v1.sh](builds/creek/v1.sh) |
 | dada | v1 | [builds/dada/v1.sh](builds/dada/v1.sh) |

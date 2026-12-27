@@ -685,6 +685,24 @@
       ]
     },
     {
+      "id": "corot",
+      "display": "Redmi K60 Ultra",
+      "brand": "Redmi",
+      "model": "K60 Ultra",
+      "zh": "红米K60 Ultra",
+      "versions": [
+        {
+          "label": "Android 13 · Linux 5.15.78",
+          "repo": "https://github.com/MiCode/Xiaomi_Kernel_OpenSource",
+          "branch": "corot-t-oss",
+          "kver": "5.15.78",
+          "android": "13",
+          "gki": 0,
+          "defconfig": "kernel/configs/corot.config"
+        }
+      ]
+    },
+    {
       "id": "annibale",
       "display": "annibale",
       "brand": "Xiaomi",
