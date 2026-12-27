@@ -56,7 +56,7 @@ while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in
     \#*) continue ;;
   esac
-  IFS='|' read -r f1 f2 f3 f4 f5 f6 f7 f8 f9 <<< "$line"
+  IFS='|' read -r f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 <<< "$line"
   trim() { local v="$1"; v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"; printf '%s' "$v"; }
   did="$(trim "$f1")"; label="$(trim "$f2")"; disp="$(trim "$f3")"
   repo="$(trim "$f4")"; branch="$(trim "$f5")"; kver="$(trim "$f6")"

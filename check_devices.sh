@@ -7,7 +7,7 @@ while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in ""|\#*) continue;; esac
   n=$((n+1))
   IFS='|' read -r -a f <<< "$line"
-  if [ "${#f[@]}" -ne 9 ]; then echo "字段数错误(${#f[@]}): $line"; bad=1; fi
+  if [ "${#f[@]}" -ne 9 ] && [ "${#f[@]}" -ne 10 ]; then echo "字段数错误(${#f[@]}, 应为 9 或 10): $line"; bad=1; fi
   if [ -z "${f[0]}" ] || [ -z "${f[2]}" ] || [ -z "${f[3]}" ] || [ -z "${f[4]}" ]; then
     echo "关键字段为空: $line"; bad=1
   fi

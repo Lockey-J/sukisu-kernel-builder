@@ -37,7 +37,7 @@ trim() { printf '%s' "$1" | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$
 
 declare -A COUNTER=()
 COUNT=0
-while IFS='|' read -r f1 f2 f3 f4 f5 f6 f7 f8 f9; do
+while IFS='|' read -r f1 f2 f3 f4 f5 f6 f7 f8 f9 f10; do
   id="$(trim "$f1")"
   [ -z "$id" ] && continue
   case "$id" in \#*) continue ;; esac

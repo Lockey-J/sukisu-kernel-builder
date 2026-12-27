@@ -53,6 +53,7 @@ SEL_DEVICE_ID=""
 SEL_REPO=""
 SEL_BRANCH=""
 SEL_DEFCONFIG=""
+SEL_LOCALVERSION=""
 SEL_KVER=""
 SEL_ANDROID=""
 SEL_GKI=0
@@ -453,6 +454,9 @@ choose_version() {
   SEL_ANDROID="$(row_field "$SEL_ROW" 7)"
   SEL_GKI="$(row_field "$SEL_ROW" 8)"
   SEL_DEFCONFIG="$(row_field "$SEL_ROW" 9)"
+  # 第 10 列可选: 强制内核 release 后缀 (对齐原厂 vermagic); 环境变量 KERNEL_LOCALVERSION 可覆盖
+  SEL_LOCALVERSION="$(row_field "$SEL_ROW" 10)"
+  [ -n "${KERNEL_LOCALVERSION:-}" ] && SEL_LOCALVERSION="$KERNEL_LOCALVERSION"
 }
 
 choose_ksu_branch() {
@@ -2301,6 +2305,14 @@ make_config() {
       info "兼容设置: 老内核关闭 DEBUG_INFO/DWARF4 (binutils 2.27 与 DWARF5 不兼容) 与 MODVERSIONS"
     fi
   fi
+  # 可选: 强制内核 release 后缀 (设备表第 10 列 / KERNEL_LOCALVERSION), 用于对齐原厂 vermagic。
+  # vendor 分区 .ko 的 vermagic 第一段必须与内核 release 完全相等, 否则加载报 version magic mismatch。
+  # 关 LOCALVERSION_AUTO 防止 setlocalversion 再拼 -g<hash>[-dirty]; 整段后缀写入 CONFIG_LOCALVERSION。
+  if [ -n "$SEL_LOCALVERSION" ]; then
+    $SC -d LOCALVERSION_AUTO >/dev/null 2>&1 || true
+    $SC --set-str LOCALVERSION "$SEL_LOCALVERSION" >/dev/null 2>&1 || true
+    info "强制内核 release 后缀 (对齐原厂 vermagic): $SEL_LOCALVERSION"
+  fi
   if ! "${MK[@]}" olddefconfig >>"$LOG_FILE" 2>&1; then
     die_log "$LOG_FILE" "olddefconfig 失败"
   fi
@@ -2360,6 +2372,11 @@ build_kernel() {
   if [ -n "${EXTRA_MAKE_ARGS:-}" ]; then
     args+=($EXTRA_MAKE_ARGS)
     info "附加 make 参数: $EXTRA_MAKE_ARGS"
+  fi
+  if [ -n "$SEL_LOCALVERSION" ]; then
+    # 显式传空 LOCALVERSION 变量: setlocalversion 见到"已设置"(哪怕是空) 就不再追加 + 或 scm 后缀
+    args+=("LOCALVERSION=")
+    info "已启用 release 后缀锁定: ${KVER}${SEL_LOCALVERSION} (make LOCALVERSION= 抑制 scm 追加)"
   fi
   # 某些旧厂商 Kbuild 即使禁用私有子树仍会在父级聚合其 built-in.o；提供空归档占位，避免链接阶段因不存在文件中止（不伪造任何 ABI）。
   for _hub in drivers/staging/nanohub drivers/misc/mediatek/sensors-1.0/sensorHub \
@@ -2449,6 +2466,16 @@ build_kernel() {
     fi
   fi
   ok "内核编译完成"
+  # 校验内核 release 串 (vermagic 第一段): 启用后缀锁定时, 结果必须等于 "<KVER><SEL_LOCALVERSION>"
+  if [ -f "$OUT_DIR/include/config/kernel.release" ]; then
+    local _kr
+    _kr="$(tr -d '\r\n' < "$OUT_DIR/include/config/kernel.release")"
+    if [ -n "$SEL_LOCALVERSION" ] && [ "$_kr" != "${KVER}${SEL_LOCALVERSION}" ]; then
+      warn "内核 release 串不符: 实际 '$_kr', 期望 '${KVER}${SEL_LOCALVERSION}' (vendor 模块 vermagic 可能不匹配)"
+    else
+      info "内核 release 串 (vermagic 前缀): $_kr"
+    fi
+  fi
 }
 
 # --------------------------------- 打包 ------------------------------------
