@@ -456,7 +456,9 @@ choose_version() {
   SEL_DEFCONFIG="$(row_field "$SEL_ROW" 9)"
   # 第 10 列可选: 强制内核 release 后缀 (对齐原厂 vermagic); 环境变量 KERNEL_LOCALVERSION 可覆盖
   SEL_LOCALVERSION="$(row_field "$SEL_ROW" 10)"
-  [ -n "${KERNEL_LOCALVERSION:-}" ] && SEL_LOCALVERSION="$KERNEL_LOCALVERSION"
+  if [ -n "${KERNEL_LOCALVERSION:-}" ]; then
+    SEL_LOCALVERSION="$KERNEL_LOCALVERSION"
+  fi
 }
 
 choose_ksu_branch() {
