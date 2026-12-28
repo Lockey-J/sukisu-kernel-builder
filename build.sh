@@ -1127,10 +1127,26 @@ static inline void wake_lock_timeout(struct wake_lock *l, long t) { (void)l; (vo
 #endif
 EOF
   fi
-  # 部分 5.10 厂商 UFS 头直接嵌入 devfreq_simple_ondemand_data, 却未包含其定义。
-  # governor 头在老树中提供该结构; 仅在 ufshcd.h 确有字段且缺 include 时补入。
+  # 部分 5.10 厂商 UFS 头直接嵌入 devfreq_simple_ondemand_data 字段, 却未包含其定义。
+  # 注意: 若内核自带 include/linux/devfreq.h 已定义该结构 (如 corot 5.15), 绝不能再注入
+  # 重复定义, 否则 ufshcd.c / ufs-sysfs.c 报 redefinition of 'devfreq_simple_ondemand_data'。
+  local _devfreq_defines=0
+  if grep -q 'struct devfreq_simple_ondemand_data[[:space:]]*{' include/linux/devfreq.h 2>/dev/null; then
+    _devfreq_defines=1
+  fi
   for f in $(find -L drivers/scsi/ufs -type f -name '*.h' -print 2>/dev/null | while read -r x; do grep -ql 'struct devfreq_simple_ondemand_data' "$x" && printf '%s\n' "$x"; done); do
-    if ! grep -q 'struct devfreq_simple_ondemand_data[[:space:]]*{' "$f"; then
+    if grep -q 'struct devfreq_simple_ondemand_data[[:space:]]*{' "$f"; then
+      # 之前版本可能已向文件顶部注入过定义; 内核头已有定义时移除注入块, 避免重定义
+      if [ "$_devfreq_defines" = 1 ] && grep -q '_SUKI_UFS_DEVFREQ_DATA' "$f"; then
+        sed -i '/#ifndef _SUKI_UFS_DEVFREQ_DATA/,/#endif/d' "$f" || true
+      fi
+    elif [ "$_devfreq_defines" = 1 ]; then
+      # 内核 devfreq.h 已有定义: 只需确保该头包含 devfreq.h
+      if ! grep -q '#include <linux/devfreq.h>' "$f"; then
+        sed -i '1i#include <linux/devfreq.h>' "$f"
+      fi
+      n=$((n+1))
+    else
       sed -i '1i#ifndef _SUKI_UFS_DEVFREQ_DATA\n#define _SUKI_UFS_DEVFREQ_DATA\nstruct devfreq_simple_ondemand_data { unsigned int upthreshold; unsigned int downdifferential; };\n#endif' "$f"
       n=$((n+1))
     fi
@@ -2428,6 +2444,14 @@ build_kernel() {
   fi
   if ! make "${args[@]}" -k drivers/kernelsu/ 2>&1 | tee -a "$LOG_FILE"; then
     die_log "$LOG_FILE" "预检失败: drivers/kernelsu 编译出错 (详见上方日志尾部)"
+  fi
+  # MTK/Xiaomi 的 kernel/gen_kheaders.sh 用 $srctree/tools/build/cpio 生成 kheaders_data.tar.xz,
+  # 且会在 `cd $srctree` 后再按相对路径执行 "../tools/build/cpio"。本工具 O=out 构建时
+  # srctree 为 "..", cd 后相对路径解析成 work/tools/build/cpio 而源码树没有该目录 →
+  # "cpio: not found" 导致 kernel/kheaders_data.tar.xz 失败。在 work/tools/build 建软链兜底。
+  if [ -d "$KERNEL_DIR/tools/build" ]; then
+    mkdir -p "$BASE_DIR/tools"
+    ln -sfn "$KERNEL_DIR/tools/build" "$BASE_DIR/tools/build" || true
   fi
   info "开始编译内核 (make -j$JOBS, 通常需要 10~60 分钟; 日志: $LOG_FILE) ..."
   if ! make "${args[@]}" Image.gz 2>&1 | tee -a "$LOG_FILE"; then
