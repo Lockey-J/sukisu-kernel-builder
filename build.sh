@@ -1091,16 +1091,12 @@ fix_missing_makefile_objs() {
 fix_vendor_api_compat() {
   cd "$KERNEL_DIR"
   local f n=0
-  # 清理旧版本兼容桩：工具链缓存会复用内核树，避免旧 governor 桩与厂商实现重定义。
-  # 清理兼容层旧头；对厂商自带 governor 头加一次性保护，避免重复包含导致函数重定义。
+  # 清理旧版本兼容桩 (旧版本曾把 drivers/devfreq/governor.h 复制到 include/linux/devfreq/)。
   rm -f include/linux/devfreq/governor.h 2>/dev/null || true
-  for _gov in $(find -L drivers -type f -path '*/devfreq/governor.h' -print 2>/dev/null); do
-    # 该厂商头与 include/linux/devfreq/governor.h 同名但内容不同；UFS 只需兼容结构，禁用其重复实现。
-    if grep -q 'devfreq_update_stats' "$_gov"; then
-      # 保留厂商实现但改名，避免与内核 governor API 同名重定义。
-      sed -i -E 's/\bdevfreq_update_stats\b/suki_vendor_devfreq_update_stats/g' "$_gov" || true
-    fi
-  done
+  # 注意: 不能把 drivers/devfreq/governor.h 里的 devfreq_update_stats 改名!
+  # 该头是 CONFIG_PM_DEVFREQ=y 时该函数唯一的定义处 (include/linux/devfreq.h 里只是
+  # CONFIG_PM_DEVFREQ=n 的 -EINVAL 空桩), 改名会让 governor_simpleondemand.c 链接时
+  # 报 undefined reference to 'devfreq_update_stats'。
   # 老 ARM64 头在部分厂商树未间接包含 errno.h；补充 EOPNOTSUPP 的兼容定义。
   if grep -RIl --include='*.h' 'EOPNOTSUPP' arch/arm64/include >/dev/null 2>&1; then
     for _eh in arch/arm64/include/asm/cpuidle.h; do
