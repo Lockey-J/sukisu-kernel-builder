@@ -125,7 +125,7 @@ SukiSU-Ultra 内核编译工具
   --jobs <n>         并行编译数 (默认 nproc)
   --no-pack          只编译不打包
   --resume           复用已存在的 work/kernel 源码
-  --clean            开始前清空 work/ 目录
+  --clean            开始前清理内核源码与打包中间目录 (保留 work/toolchains 工具链)
   --yes              跳过确认直接开始
   --dry-run          演练模式: 只解析选择、打印任务, 不下载不编译
   -h, --help         显示本帮助
@@ -1438,7 +1438,6 @@ fetch_kernel() {
     fi
     die "$KERNEL_DIR 已存在。重新开始请先删除该目录; 想复用请加 --resume"
   fi
-  if [ "$OPT_CLEAN" = 1 ]; then rm -rf "$BASE_DIR"; fi
   mkdir -p "$BASE_DIR"
   info "克隆内核源码: $repo"
   info "  分支: $SEL_BRANCH (--depth 1)"
@@ -1962,9 +1961,14 @@ pick_defconfig() {
       DEFCONFIG="$hint"
       return 0
     fi
-    # MTK GKI 树 (如 corot-t-oss) 把机型片段放在 kernel/configs/<机型>.config, 不在 arch/arm64/configs 下
-    if [ -f "kernel/configs/$hint" ]; then
+    # MTK GKI 树 (如 corot-t-oss) 把机型片段放在 kernel/configs/<机型>.config, 不在 arch/arm64/configs 下。
+    # 设备表第 9 列可能直接写相对内核根路径 (如 kernel/configs/corot.config), 先按原样判断。
+    if [ -f "$hint" ]; then
       DEFCONFIG="$hint"
+      return 0
+    fi
+    if [ -f "kernel/configs/$hint" ]; then
+      DEFCONFIG="kernel/configs/$hint"
       return 0
     fi
     if [[ "$hint" == *[*?]* ]]; then
@@ -2695,6 +2699,12 @@ main() {
   fi
 
   mkdir -p "$BASE_DIR" "$OUTPUT_DIR"
+  # --clean: 只清理内核源码与打包中间目录, 保留 work/toolchains。
+  # 注意不能 rm -rf 整个 work/: 本步之后才是 setup_toolchain, 若此时删掉的是已下载或
+  # actions/cache 恢复的工具链目录, 后续配置阶段会报 "linker 'ld.lld' not found"。
+  if [ "$OPT_CLEAN" = 1 ]; then
+    rm -rf "$KERNEL_DIR" "$AK3_DIR" "$PKG_DIR"
+  fi
   : > "$LOG_FILE"
 
   # 5) 工具链 → 6) 源码 → 7) 集成 → 8) defconfig → 9) 配置 → 10) 编译 → 11) 打包

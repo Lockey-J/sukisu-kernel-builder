@@ -43,7 +43,7 @@ on:
         required: false
         default: ''
       clean:
-        description: '编译前清空 work/ 目录(每次全新构建; 公共 runner 本身不保留旧数据, 一般无需勾选)'
+        description: '编译前清理内核源码与打包中间目录(保留已缓存工具链; 公共 runner 本身不保留旧数据, 一般无需勾选)'
         required: false
         type: boolean
         default: false
