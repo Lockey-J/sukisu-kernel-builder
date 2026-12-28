@@ -34,7 +34,7 @@ on:
         type: boolean
         default: false
       susfs:
-        description: '启用 SUSFS(要求内核已集成 susfs4ksu 补丁, 否则编译失败)'
+        description: '启用 SUSFS 最新版(自动集成 susfs4ksu 补丁并开启 CONFIG_KSU_SUSFS)'
         required: false
         type: boolean
         default: false
@@ -295,6 +295,20 @@ jobs:
           echo ">>> 执行: bash build.sh ${ARGS[*]}"
           bash build.sh "${ARGS[@]}"
 
+      - name: 下载配套 SukiSU Nova 管理器 APK
+        if: success() && !inputs.dry_run
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          name="$(gh api repos/SukiSU-Nova/SukiSU-Nova/releases/latest \
+            --jq '.assets[].name' 2>/dev/null | grep -E 'arm64-v8a-release\.apk$' | head -n1 || true)"
+          if [ -z "$name" ]; then echo "未找到 SukiSU Nova 官方 APK, 跳过"; exit 0; fi
+          gh release download --repo SukiSU-Nova/SukiSU-Nova --pattern "$name" --dir output --clobber
+          ls -lh output/*.apk
+
       - name: 产物清单
         run: |
           echo "=== output/ 目录 ==="
@@ -371,6 +385,11 @@ jobs:
           cp -f "$art" "$asset"
           gh release upload "$RELEASE_TAG" "$asset" --clobber
           echo ">>> 已上传资产: ${asset}"
+          for apk in output/*.apk; do
+            [ -f "$apk" ] || continue
+            gh release upload "$RELEASE_TAG" "$apk" --clobber
+            echo ">>> 已上传配套 APK: $(basename "$apk")"
+          done
           echo ">>> Release: https://github.com/${{ github.repository }}/releases/tag/$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1], safe=""))' "$RELEASE_TAG")"
           echo ">>> 下载直链: https://github.com/${{ github.repository }}/releases/download/$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1], safe=""))' "$RELEASE_TAG")/${asset}"
 

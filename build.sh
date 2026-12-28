@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # ============================================================================
-#  SukiSU-Ultra 内核编译工具  v1.0
+#  SukiSU Nova 内核编译工具  v1.0
 #  依据官方集成教程: https://sukisu.org/zh/guide/how-to-integrate
 #
 #  功能: 选择设备型号 + 内核版本 → 自动:
 #         1. 下载对应内核源码与编译工具链
-#         2. 集成 SukiSU-Ultra (main / builtin 分支)
+#         2. 集成 SukiSU Nova (main / builtin 分支)
 #         3. 启用 CONFIG_KSU 等配置并编译内核
 #         4. 打包 AnyKernel3 zip (内置模式) 或输出 kernelsu.ko (LKM 模式)
 #
@@ -33,8 +33,14 @@ GCC32_REPO="https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/ar
 GCC64_MIRROR="https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9"
 GCC32_MIRROR="https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9"
 GCC_MIRROR_BR="lineage-19.1"
-SUKISU_REPO="https://github.com/SukiSU-Ultra/SukiSU-Ultra"
-SUKISU_SETUP_URL="https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh"
+SUKISU_REPO="https://github.com/SukiSU-Nova/SukiSU-Nova"
+SUKISU_SETUP_URL="https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/main/kernel/setup.sh"
+# SUSFS 最新补丁 (simonpunk/susfs4ksu): 按内核版本选分支, 运行时取分支最新提交
+SUSFS_REPO="https://gitlab.com/simonpunk/susfs4ksu.git"
+SUSFS_RAW_BASE="https://gitlab.com/simonpunk/susfs4ksu/-/raw"
+SUSFS_BRANCH_515="gki-android13-5.15-dev"
+SUSFS_PATCH_515="50_add_susfs_in_gki-android13-5.15.patch"
+SUSFS_COMMIT_FALLBACK="4162d616975de3bc985045215261c2c87655ad78"
 AK3_REPO="https://github.com/osm0sis/AnyKernel3"
 
 # --------------------------------- 默认值 ----------------------------------
@@ -101,7 +107,7 @@ die_log() {
 
 usage() {
   cat <<'EOF'
-SukiSU-Ultra 内核编译工具
+SukiSU Nova 内核编译工具
 
 用法: ./build.sh [选项]
 
@@ -119,7 +125,7 @@ SukiSU-Ultra 内核编译工具
   --ksu-mode <y|m>    KSU 编译形态: y=内置(默认), m=LKM 模块(GKI 默认)
   --kpm              启用 KPM (CONFIG_KPM=y)
   --debug-ksu        启用 CONFIG_KSU_DEBUG
-  --susfs            启用 CONFIG_KSU_SUSFS (要求内核已集成 susfs4ksu 补丁, 否则会失败)
+  --susfs            自动集成 SUSFS 最新补丁 (5.15 树, susfs4ksu) 并启用 CONFIG_KSU_SUSFS
   --clang <分支:目录>  覆盖 Clang 预编译 (如 llvm-r522817:clang-r522817)
   --gcc              强制使用 GCC 4.9 工具链 (老内核)
   --jobs <n>         并行编译数 (默认 nproc)
@@ -279,7 +285,7 @@ build_artifact_base() {
   [ -n "$model" ] && p+=("$(sanitize_name "$model")")
   p+=("$(sanitize_name "$SEL_DEVICE_ID")")
   p+=("$(sanitize_name "$kver")")
-  p+=("SukiSU-$(sanitize_name "$ksuv")")
+  p+=("SukiSU-Nova-$(sanitize_name "$ksuv")")
   p+=("$(sanitize_name "$ts")")
   local IFS=_
   printf '%s\n' "${p[*]}" | sed 's/__*/_/g'
@@ -298,7 +304,10 @@ write_release_notes() {
     echo "| 内核版本 | ${KVER} |"
     echo "| Android 版本 | ${SEL_ANDROID} |"
     echo "| 内核源码 | ${SEL_REPO} @ ${SEL_BRANCH} |"
-    echo "| SukiSU-Ultra | ${KSU_BRANCH} 分支 · CONFIG_KSU=${KSU_MODE} · 版本 ${KSU_VERSION} |"
+    echo "| SukiSU Nova | ${KSU_BRANCH} 分支 · CONFIG_KSU=${KSU_MODE} · 版本 ${KSU_VERSION} |"
+    if [ "$OPT_SUSFS" = 1 ]; then
+      echo "| SUSFS | 最新版 (susfs4ksu gki-android13-5.15-dev, CONFIG_KSU_SUSFS=y) |"
+    fi
     echo "| 产物类型 | ${kind} |"
     echo "| 编译时间 | $(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S') (UTC+8) |"
     echo "| 编译环境 | GitHub Actions · ubuntu-latest |"
@@ -306,19 +315,19 @@ write_release_notes() {
     echo "### 安装说明"
     echo
     if [ "$KSU_MODE" = m ]; then
-      echo "1. 安装 SukiSU-Ultra 管理器 App;"
+      echo "1. 安装 SukiSU Nova 管理器 App;"
       echo "2. 管理器 → 安装 → 选择「使用本地 LKM 文件」, 选中本 .ko (需与设备 KMI 匹配);"
       echo "3. 重启后打开管理器确认工作状态。"
     else
       echo "1. 先备份原机 boot 分区 (TWRP 备份或用工具导出);"
       echo "2. 用 TWRP 等支持 AnyKernel3 的 Recovery 刷入本 zip;"
-      echo "3. 重启后安装 SukiSU-Ultra 管理器 App 并确认;"
+      echo "3. 重启后安装 SukiSU Nova 管理器 App 并确认;"
       echo "4. 若卡第一屏, 用备份恢复 boot 分区。"
     fi
     echo
     echo "### 说明"
     echo
-    echo "- 由 [SukiSU-Ultra 内核编译工具](https://github.com/xingyiqaq/sukisu-kernel-builder) 自动构建;"
+    echo "- 由 [SukiSU Nova 内核编译工具](https://github.com/xingyiqaq/sukisu-kernel-builder) 自动构建;"
     echo "- 源码取自上述开源内核仓库, 未包含闭源组件; 仅供个人学习研究使用;"
     echo "- 刷机有风险, 请自行承担。"
   } > "$OUTPUT_DIR/release-notes.md"
@@ -1500,19 +1509,8 @@ ksu_include_fixup() {
 integrate_sukisu() {
   (
     cd "$KERNEL_DIR"
-    info "集成 SukiSU-Ultra (分支: $KSU_BRANCH) ..."
-    if [ "$KSU_BRANCH" = main ]; then
-      # main: 先尝试官方 setup.sh (zako 私有源, runner 可达但可能不稳), 失败回退 GitHub 手动集成
-      info "  尝试官方 setup.sh: curl .../setup.sh | bash -s $KSU_BRANCH"
-      if curl -LSs "$SUKISU_SETUP_URL" | bash -s "$KSU_BRANCH" >>"$LOG_FILE" 2>&1; then
-        ok "官方 setup.sh 集成成功"
-        ksu_include_fixup
-        return 0
-      fi
-      warn "官方 setup.sh 失败(其私有 Git 源可能不可达), 改用 GitHub 手动集成... (日志: $LOG_FILE)"
-      tail -n 5 "$LOG_FILE" >&2 || true
-    fi
-    # builtin: 官方 setup.sh 指向 zako 私有源且默认拉 main, 直接走 GitHub 手动集成 (确定性最高)
+    info "集成 SukiSU Nova (分支: $KSU_BRANCH) ..."
+    # SukiSU Nova 仓库的 setup.sh 指向私有源, 这里统一走 GitHub 直接克隆 (确定性最高)
     if [ ! -d KernelSU/.git ]; then
       rm -rf KernelSU
       info "克隆 SukiSU 源码: $SUKISU_REPO (分支 $KSU_BRANCH)"
@@ -1521,15 +1519,83 @@ integrate_sukisu() {
       fi
     fi
     # 与官方 setup.sh 相同的三处补丁
-    ln -sf "$(realpath --relative-to=drivers KernelSU/kernel)" drivers/kernelsu
+    ln -sfn "$(realpath --relative-to=drivers KernelSU/kernel)" drivers/kernelsu
     if ! grep -q "drivers/kernelsu" drivers/Makefile; then
       printf 'obj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
     fi
     if ! grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig; then
       sed -i '/^endmenu$/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
     fi
-    ok "手动集成完成 (KernelSU/kernel → drivers/kernelsu, Makefile/Kconfig 已打补丁)"
+    ok "集成完成 (KernelSU/kernel → drivers/kernelsu, Makefile/Kconfig 已打补丁)"
     ksu_include_fixup
+  )
+}
+
+# ------------------------- SUSFS 最新补丁自动集成 ---------------------------
+# 仅对 builtin 分支的 5.15 内核 (android13-5.15 GKI 同源树) 自动打 susfs4ksu 最新补丁:
+#   1) 拉取 susfs4ksu 对应分支最新提交的 fs/susfs.c、include/linux/susfs*.h 与合并补丁
+#   2) git apply --reject 应用合并补丁
+#   3) 调用 tools/port-susfs-5.15.78.py 补合 5.15.78 树上的 reject hunk (与 GKI 5.15.78 对齐)
+integrate_susfs() {
+  [ "$OPT_SUSFS" = 1 ] || return 0
+  if [ "$KSU_BRANCH" != builtin ]; then
+    warn "SUSFS 自动集成仅支持 builtin 分支 (当前 $KSU_BRANCH), 已跳过"
+    return 0
+  fi
+  case "$KVER" in
+    5.15.*) ;;
+    *) warn "SUSFS 自动集成暂只提供 5.15 树移植脚本 (当前 $KVER), 跳过"; return 0 ;;
+  esac
+  local commit base
+  commit="$(git ls-remote "$SUSFS_REPO" "refs/heads/$SUSFS_BRANCH_515" 2>/dev/null | awk '{print $1}' | head -n1 || true)"
+  if [ -z "$commit" ]; then
+    commit="$SUSFS_COMMIT_FALLBACK"
+    warn "无法查询 SUSFS 最新提交 (gitlab 不可达), 回退固定提交 $commit"
+  fi
+  base="$SUSFS_RAW_BASE/$commit/kernel_patches"
+  (
+    cd "$KERNEL_DIR"
+    info "集成 SUSFS ($SUSFS_BRANCH_515 @ ${commit:0:12}) ..."
+    curl -fsSL -o fs/susfs.c "$base/fs/susfs.c" || die "下载 fs/susfs.c 失败"
+    curl -fsSL -o include/linux/susfs.h "$base/include/linux/susfs.h" || die "下载 include/linux/susfs.h 失败"
+    curl -fsSL -o include/linux/susfs_def.h "$base/include/linux/susfs_def.h" || die "下载 include/linux/susfs_def.h 失败"
+    curl -fsSL -o /tmp/50_add_susfs.patch "$base/$SUSFS_PATCH_515" || die "下载 SUSFS 合并补丁失败"
+    if ! grep -q "TIF_PROC_NO_SU" include/linux/susfs_def.h; then
+      die "SUSFS 补丁与当前内核版本不匹配 (susfs_def.h 缺 TIF_PROC_NO_SU)"
+    fi
+    git apply --reject /tmp/50_add_susfs.patch >>"$LOG_FILE" 2>&1 || warn "SUSFS 合并补丁有 reject, 交由移植脚本补齐"
+    python3 "$SCRIPT_DIR/tools/port-susfs-5.15.78.py" "$KERNEL_DIR"
+    find . -name '*.rej' -delete
+    # 5.15.78 vma 结构缺 VMA_PAD_START 宏, 按 SUSFS 兼容宏兜底
+    if ! grep -q '^#define VMA_PAD_START' include/linux/susfs_def.h; then
+      cat >> include/linux/susfs_def.h <<'EOF'
+
+#ifndef VMA_PAD_START
+#define VMA_PAD_START(vma) (vma)->vm_start
+#endif
+EOF
+    fi
+    # 禁用 Nova preinit runner: 其依赖生成的 uapi 头, 且 fs/exec.c 的 preinit hook 已在上一步禁用
+    python3 - <<'PYEOF'
+p = 'drivers/kernelsu/Makefile'
+s = open(p, encoding='utf-8').read()
+old = 'ifneq ($(wildcard $(KSU_UAPI_INC)/linux/unistd.h),)'
+if old in s:
+    s = s.replace(old, 'ifneq (1,1)')
+    open(p, 'w', encoding='utf-8', newline='\n').write(s)
+    print('[OK] preinit runner disabled (KSU_NO_PREINIT)')
+else:
+    print('[!] preinit guard not found in kernelsu Makefile, skip')
+PYEOF
+    # 校验接入点
+    test -f fs/susfs.c && test -f include/linux/susfs.h && test -f include/linux/susfs_def.h || die "SUSFS 源文件缺失"
+    grep -q "susfs.o" fs/Makefile || die "fs/Makefile 未接入 susfs.o"
+    grep -q "susfs_is_inode_sus_path" fs/namei.c || die "fs/namei.c 未接入 SUSFS"
+    grep -q "SUSFS_IS_INODE_SUS_MAP" fs/proc/task_mmu.c || die "fs/proc/task_mmu.c 未接入 SUSFS"
+    grep -q "ksu_handle_setresuid" kernel/sys.c || die "kernel/sys.c 未接入 SUSFS"
+    grep -q "CL_COPY_MNT_NS" fs/namespace.c || die "fs/namespace.c 未接入 SUSFS"
+    grep -q "susfs_spoof_cmdline_or_bootconfig" fs/proc/bootconfig.c || die "fs/proc/bootconfig.c 未接入 SUSFS"
+    ok "SUSFS 集成完成 (susfs4ksu $SUSFS_BRANCH_515 @ ${commit:0:12})"
   )
 }
 
@@ -2226,7 +2292,7 @@ make_config() {
   info "启用 SukiSU 相关配置 (scripts/config) ..."
   if [ "$KSU_BRANCH" = builtin ]; then
     # builtin: KSU 是 bool (KSU_MODE 已被强制为 y); 依赖 SECURITY_SELINUX;
-    # SUSFS 需要内核自带 fs/susfs.c 补丁, 默认显式关闭, 仅 --susfs 时开启
+    # SUSFS 补丁由 integrate_susfs 自动集成 (Nova Kconfig 默认 y), 未指定 --susfs 时显式关闭
     $SC -e KSU || true
     # SELinux 依赖链必须完整打开: CONFIG_SECURITY_SELINUX 关闭时 security/selinux 不产生对象,
     # genheaders 不会生成 flask.h, KSU 的 sepolicy.h→security.h 立刻报 "flask.h: file not found"。
@@ -2595,7 +2661,7 @@ package_output() {
 # AnyKernel3 Ramdisk Mod Script
 # osm0sis @ xda-developers
 properties() { '
-kernel.string=SukiSU-Ultra Kernel Builder
+kernel.string=SukiSU Nova Kernel Builder
 do.devicecheck=0
 do.modules=0
 do.systemless=1
@@ -2655,7 +2721,7 @@ parse_args() {
 main() {
   parse_args "$@"
   echo
-  echo "  SukiSU-Ultra 内核编译工具 v1.0"
+  echo "  SukiSU Nova 内核编译工具 v1.0"
   echo "  教程: https://sukisu.org/zh/guide/how-to-integrate"
   echo
   load_devices
@@ -2731,7 +2797,7 @@ main() {
   fi
   local _eg
   _eg="$(build_artifact_base "$BUILD_BRAND" "$BUILD_MODEL" "${SEL_KVER:-4.19.113}" "20261120-2003" "v3.0.0")"
-  printf "  产物命名   : <品牌>_<机型>_<代码>_<内核版本>_SukiSU-<版本>_<日期时间>.zip\n"
+  printf "  产物命名   : <品牌>_<机型>_<代码>_<内核版本>_SukiSU-Nova-<版本>_<日期时间>.zip\n"
   printf "               例: %s.zip\n" "$_eg"
   echo "===================================================="
   if [ "$OPT_DRY_RUN" = 1 ]; then
@@ -2766,12 +2832,13 @@ main() {
   # d_is_reg、seq_has_overflowed …), 官方也标为实验性 → 提前失败, 不浪费一次完整编译
   local _kvmaj="${KVER%%.*}"
   if [ -n "$_kvmaj" ] && [ "$_kvmaj" -lt 4 ]; then
-    die "内核 $KVER 太老: SukiSU-Ultra 仅支持 Linux 4.4+, 3.x 不受支持 (可用自定义源编译但不保证可用)"
+    die "内核 $KVER 太老: SukiSU Nova 仅支持 Linux 4.4+, 3.x 不受支持 (可用自定义源编译但不保证可用)"
   fi
   integrate_sukisu
   KSU_VERSION="$(resolve_ksu_version)"
-  info "SukiSU-Ultra 版本: $KSU_VERSION"
+  info "SukiSU Nova 版本: $KSU_VERSION"
   ksu_compat_fixups
+  integrate_susfs
   pick_defconfig
   info "使用 defconfig: $DEFCONFIG"
   make_config
