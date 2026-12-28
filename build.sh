@@ -1635,6 +1635,58 @@ PYEOF
   )
 }
 
+# 补齐原厂 vendor 模块依赖的 CFI/KASAN 运行时符号:
+# 本构建裁剪了 CFI_CLANG / KASAN_HW_TAGS (与原厂配置不同), 但原厂 .ko 在编译期引用了
+# __ubsan_handle_cfi_check_fail_abort / __cfi_slowpath_diag / kasan_flag_enabled 等符号,
+# 内核未导出时 insmod 报 "Unknown symbol ... (err -2)", 驱动全数加载失败(模块加载失败 →
+# UFS 起不来 → init 找不到分区 kernel panic)。这里提供空实现桩: 内核未启用 CFI 时不执行
+# 类型校验, 模块间接调用直接执行; kasan_flag_enabled=false 表示未开启 KASAN。
+patch_vendor_module_compat() {
+  (
+    cd "$KERNEL_DIR" || exit 1
+    [ -d kernel ] || { warn "未找到 kernel/ 目录, 跳过 vendor 模块兼容桩"; exit 0; }
+    local f="kernel/suki_vendor_compat.c"
+    if [ -f "$f" ] && grep -q "suki-builder: vendor module CFI/KASAN compat" "$f"; then
+      exit 0
+    fi
+    cat > "$f" <<'CEOF'
+// suki-builder: vendor module CFI/KASAN compat
+#include <linux/export.h>
+#include <linux/types.h>
+
+#ifndef CONFIG_KASAN
+bool kasan_flag_enabled;
+EXPORT_SYMBOL(kasan_flag_enabled);
+#endif
+
+#ifndef CONFIG_CFI_CLANG
+void __cfi_slowpath_diag(unsigned long type_id, void *ptr, void *diag)
+{
+}
+EXPORT_SYMBOL(__cfi_slowpath_diag);
+
+void __ubsan_handle_cfi_check_fail(void *data, void *ptr)
+{
+}
+EXPORT_SYMBOL(__ubsan_handle_cfi_check_fail);
+
+void __ubsan_handle_cfi_check_fail_abort(void *data, void *ptr)
+{
+}
+EXPORT_SYMBOL(__ubsan_handle_cfi_check_fail_abort);
+#endif
+CEOF
+    if ! grep -q "suki_vendor_compat.o" kernel/Makefile; then
+      echo 'obj-y += suki_vendor_compat.o' >> kernel/Makefile
+    fi
+    if grep -q "suki_vendor_compat.o" kernel/Makefile && grep -q "__cfi_slowpath_diag" "$f"; then
+      ok "已添加原厂 vendor 模块 CFI/KASAN 运行时符号桩 (__cfi_slowpath_diag / __ubsan_handle_cfi_check_fail_abort / kasan_flag_enabled)"
+    else
+      warn "vendor 模块兼容桩写入失败"
+    fi
+  )
+}
+
 # 集成后的 SukiSU 源码兼容修复 (依赖 KVER, 须在 detect_kver + integrate_sukisu 之后调用)
 ksu_compat_fixups() {
   local kd="$KERNEL_DIR/drivers/kernelsu"
@@ -2890,6 +2942,7 @@ main() {
   info "SukiSU Nova 版本: $KSU_VERSION"
   ksu_compat_fixups
   patch_module_crc_check
+  patch_vendor_module_compat
   integrate_susfs
   pick_defconfig
   info "使用 defconfig: $DEFCONFIG"
