@@ -2676,13 +2676,13 @@ do.cleanuponabort=0
 supported.versions=
 supported.patchlevels=
 '; }
-block=auto;
-is_slot_device=auto;
-ramdisk_compression=auto;
+BLOCK=boot;
+IS_SLOT_DEVICE=auto;
+RAMDISK_COMPRESSION=auto;
+PATCH_VBMETA_FLAG=auto;
 . tools/ak3-core.sh;
 split_boot;
 flash_boot;
-flash_dtbo;
 AKEOF
   ARTIFACT_PATH="$OUTPUT_DIR/${base}.zip"
   ( cd "$PKG_DIR" && rm -f "$ARTIFACT_PATH" && zip -r9q "$ARTIFACT_PATH" . )
