@@ -1599,6 +1599,42 @@ PYEOF
   )
 }
 
+# 旁路原厂 vendor 模块的符号 CRC 校验:
+# 本构建裁剪了 DEBUG_INFO_BTF_MODULES / CFI_CLANG (二者都会改变 struct module 布局), 生成的
+# module_layout 等符号 CRC 与原厂 .ko 内的不一致 → 原厂模块全部报 "disagrees about version of
+# symbol module_layout" 被拒载, UFS 驱动起不来导致 init 找不到分区 panic 循环重启。
+# 但 CONFIG_MODVERSIONS 必须保留(VERMAGIC_STRING 里带 "modversions" 词, 关掉会 vermagic 不匹配),
+# 因此在源码层让 check_version() 直接返回成功, 仅按符号名解析, 跳过 CRC 比较。
+patch_module_crc_check() {
+  (
+    cd "$KERNEL_DIR" || exit 1
+    local f="kernel/module.c"
+    [ -f "$f" ] || { warn "未找到 kernel/module.c, 跳过符号 CRC 旁路补丁"; exit 0; }
+    if grep -q "suki-builder: ignore module symbol CRC" "$f"; then
+      exit 0
+    fi
+    if ! python3 - "$f" <<'PYEOF'
+import re, sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8', errors='replace').read()
+m = re.search(r'(static\s+int\s+check_version\s*\([^)]*\)\s*\{)', s, re.S)
+if not m:
+    sys.exit(1)
+s = s[:m.end()] + '\n\treturn 1; /* suki-builder: ignore module symbol CRC */' + s[m.end():]
+open(p, 'w', encoding='utf-8', newline='\n').write(s)
+PYEOF
+    then
+      warn "module.c 中未找到 check_version(), 跳过符号 CRC 旁路补丁"
+      exit 0
+    fi
+    if grep -q "suki-builder: ignore module symbol CRC" "$f"; then
+      ok "已旁路 module 符号 CRC 校验 (保留 MODVERSIONS, 仅校验 vermagic)"
+    else
+      warn "module.c CRC 旁路补丁未生效"
+    fi
+  )
+}
+
 # 集成后的 SukiSU 源码兼容修复 (依赖 KVER, 须在 detect_kver + integrate_sukisu 之后调用)
 ksu_compat_fixups() {
   local kd="$KERNEL_DIR/drivers/kernelsu"
@@ -2378,24 +2414,24 @@ make_config() {
   #    (munch 4.19.157 / camellian / pissarro 4.14.186 实测); 不需要调试符号, 关掉还省很多时间。
   #  * MODVERSIONS: 只产出 Image 从不打包 module, 关掉可避免 4.14 树 vmlinux 链接阶段
   #    "ld.lld: error: cannot find linker script .tmp_symversions" (cannon v2 实测)。
-  # 非 GKI 厂商树统一关闭 MODVERSIONS: 本构建器只产出 Image(不打 vendor 模块), 而厂商原厂 .ko 带的是
-  # 按 MIUI 出厂配置生成的符号 CRC; 自定义配置必然改动 struct module 布局 (DEBUG_INFO_BTF_MODULES
-  # 的 btf_data 字段、CFI_CLANG 字段等被裁剪/LTO 关闭), module_layout CRC 随之变化, 原厂 vendor
-  # 模块加载全部报 "disagrees about version of symbol module_layout", UFS 驱动起不来导致
-  # init 找不到分区 panic 循环重启。关闭后内核只校验 vermagic (已对齐), 跳过 CRC。
-  # TRIM_UNUSED_KSYMS 依赖 MODVERSIONS, 一并关闭避免 olddefconfig 残留不一致。
+  # 非 GKI 厂商树关闭 TRIM_UNUSED_KSYMS: 本构建器只产出 Image, 裁剪按树内引用计算, 会裁掉原厂
+  # vendor 模块需要的导出符号; 关闭后导出全部符号, 保证原厂 .ko 能解析到依赖。
+  # 注意不能关 MODVERSIONS: 内核 VERMAGIC_STRING 里会带 "modversions" 特征词, 原厂 .ko 的
+  # vermagic 同样带这个词, 关掉后连 vermagic 校验都过不了 (version magic ... should be ...)。
+  # CRC 差异改由 patch_module_crc_check 在源码层旁路 check_version()。
   if [ "$SEL_GKI" != 1 ]; then
-    $SC -d MODVERSIONS >/dev/null 2>&1 || true
     $SC -d TRIM_UNUSED_KSYMS >/dev/null 2>&1 || true
-    info "兼容设置: 厂商树关闭 MODVERSIONS/TRIM_UNUSED_KSYMS (避免原厂 vendor 模块 module_layout CRC 不匹配被拒载)"
+    info "兼容设置: 厂商树关闭 TRIM_UNUSED_KSYMS (保留全部导出符号供原厂 vendor 模块使用)"
     # 老树 (kver<5.10) 额外收尾: DEBUG_INFO 导致 binutils 2.27 与 clang DWARF5 不兼容
+    # 以及老树 MODVERSIONS 在 vmlinux 链接期报 .tmp_symversions 缺失
     local _kmaj _kmin
     _kmaj="$(echo "${KVER:-0}" | cut -d. -f1)"
     _kmin="$(echo "${KVER:-0}" | cut -d. -f2)"
     if [ -n "$_kmaj" ] && { [ "$_kmaj" -lt 5 ] || { [ "$_kmaj" -eq 5 ] && [ "${_kmin:-0}" -lt 10 ]; }; }; then
       $SC -d DEBUG_INFO >/dev/null 2>&1 || true
       $SC -d DEBUG_INFO_DWARF4 >/dev/null 2>&1 || true
-      info "兼容设置: 老内核关闭 DEBUG_INFO/DWARF4 (binutils 2.27 与 DWARF5 不兼容)"
+      $SC -d MODVERSIONS >/dev/null 2>&1 || true
+      info "兼容设置: 老内核关闭 DEBUG_INFO/DWARF4 与 MODVERSIONS"
     fi
   fi
   # 可选: 强制内核 release 后缀 (设备表第 10 列 / KERNEL_LOCALVERSION), 用于对齐原厂 vermagic。
@@ -2853,6 +2889,7 @@ main() {
   KSU_VERSION="$(resolve_ksu_version)"
   info "SukiSU Nova 版本: $KSU_VERSION"
   ksu_compat_fixups
+  patch_module_crc_check
   integrate_susfs
   pick_defconfig
   info "使用 defconfig: $DEFCONFIG"
