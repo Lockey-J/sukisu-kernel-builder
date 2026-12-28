@@ -2378,15 +2378,24 @@ make_config() {
   #    (munch 4.19.157 / camellian / pissarro 4.14.186 实测); 不需要调试符号, 关掉还省很多时间。
   #  * MODVERSIONS: 只产出 Image 从不打包 module, 关掉可避免 4.14 树 vmlinux 链接阶段
   #    "ld.lld: error: cannot find linker script .tmp_symversions" (cannon v2 实测)。
+  # 非 GKI 厂商树统一关闭 MODVERSIONS: 本构建器只产出 Image(不打 vendor 模块), 而厂商原厂 .ko 带的是
+  # 按 MIUI 出厂配置生成的符号 CRC; 自定义配置必然改动 struct module 布局 (DEBUG_INFO_BTF_MODULES
+  # 的 btf_data 字段、CFI_CLANG 字段等被裁剪/LTO 关闭), module_layout CRC 随之变化, 原厂 vendor
+  # 模块加载全部报 "disagrees about version of symbol module_layout", UFS 驱动起不来导致
+  # init 找不到分区 panic 循环重启。关闭后内核只校验 vermagic (已对齐), 跳过 CRC。
+  # TRIM_UNUSED_KSYMS 依赖 MODVERSIONS, 一并关闭避免 olddefconfig 残留不一致。
   if [ "$SEL_GKI" != 1 ]; then
+    $SC -d MODVERSIONS >/dev/null 2>&1 || true
+    $SC -d TRIM_UNUSED_KSYMS >/dev/null 2>&1 || true
+    info "兼容设置: 厂商树关闭 MODVERSIONS/TRIM_UNUSED_KSYMS (避免原厂 vendor 模块 module_layout CRC 不匹配被拒载)"
+    # 老树 (kver<5.10) 额外收尾: DEBUG_INFO 导致 binutils 2.27 与 clang DWARF5 不兼容
     local _kmaj _kmin
     _kmaj="$(echo "${KVER:-0}" | cut -d. -f1)"
     _kmin="$(echo "${KVER:-0}" | cut -d. -f2)"
     if [ -n "$_kmaj" ] && { [ "$_kmaj" -lt 5 ] || { [ "$_kmaj" -eq 5 ] && [ "${_kmin:-0}" -lt 10 ]; }; }; then
       $SC -d DEBUG_INFO >/dev/null 2>&1 || true
       $SC -d DEBUG_INFO_DWARF4 >/dev/null 2>&1 || true
-      $SC -d MODVERSIONS >/dev/null 2>&1 || true
-      info "兼容设置: 老内核关闭 DEBUG_INFO/DWARF4 (binutils 2.27 与 DWARF5 不兼容) 与 MODVERSIONS"
+      info "兼容设置: 老内核关闭 DEBUG_INFO/DWARF4 (binutils 2.27 与 DWARF5 不兼容)"
     fi
   fi
   # 可选: 强制内核 release 后缀 (设备表第 10 列 / KERNEL_LOCALVERSION), 用于对齐原厂 vermagic。
