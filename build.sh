@@ -1646,12 +1646,16 @@ patch_vendor_module_compat() {
     cd "$KERNEL_DIR" || exit 1
     [ -d kernel ] || { warn "未找到 kernel/ 目录, 跳过 vendor 模块兼容桩"; exit 0; }
     local f="kernel/suki_vendor_compat.c"
-    if [ -f "$f" ] && grep -q "suki-builder: vendor module CFI/KASAN compat" "$f"; then
+    if [ -f "$f" ] && grep -q "suki-builder: vendor module CFI/KASAN compat" "$f" \
+       && grep -q "suki_vendor_compat_diag" "$f"; then
       exit 0
     fi
     cat > "$f" <<'CEOF'
 // suki-builder: vendor module CFI/KASAN compat
 #include <linux/export.h>
+#include <linux/init.h>
+#include <linux/module.h>
+#include <linux/printk.h>
 #include <linux/types.h>
 
 #ifndef CONFIG_KASAN
@@ -1675,6 +1679,13 @@ void __ubsan_handle_cfi_check_fail_abort(void *data, void *ptr)
 }
 EXPORT_SYMBOL(__ubsan_handle_cfi_check_fail_abort);
 #endif
+
+static int __init suki_vendor_compat_diag(void)
+{
+	pr_info("suki-builder: sizeof(struct module)=%zu\n", sizeof(struct module));
+	return 0;
+}
+late_initcall(suki_vendor_compat_diag);
 CEOF
     if ! grep -q "suki_vendor_compat.o" kernel/Makefile; then
       echo 'obj-y += suki_vendor_compat.o' >> kernel/Makefile
@@ -1683,6 +1694,55 @@ CEOF
       ok "已添加原厂 vendor 模块 CFI/KASAN 运行时符号桩 (__cfi_slowpath_diag / __ubsan_handle_cfi_check_fail_abort / kasan_flag_enabled)"
     else
       warn "vendor 模块兼容桩写入失败"
+    fi
+  )
+}
+
+# 对齐 struct module 布局 (必须与原厂 .ko 内嵌的 .gnu.linkonce.this_module 一致):
+# 本构建未启用 CFI_CLANG / DEBUG_INFO_BTF_MODULES, 而原厂 vendor 模块按原厂配置 (CFI_CLANG=y,
+# DEBUG_INFO_BTF_MODULES=y) 编译, 其内嵌 struct module 比本内核多 cfi_check (8B) 与
+# btf_data_size+btf_data (16B)。本树模块加载器不校验该段大小, 布局错位时 insmod 仍显示成功,
+# 但 mod->init 读到错误偏移(NULL) → 所有模块 init 被跳过, 驱动不 probe(无 UFS/分区),
+# init 找不到分区 panic。此处源码层保留这些字段, 保证 sizeof/字段偏移与原厂模块完全一致。
+patch_module_struct_layout() {
+  (
+    cd "$KERNEL_DIR" || exit 1
+    local f="include/linux/module.h"
+    [ -f "$f" ] || { warn "未找到 include/linux/module.h, 跳过 struct module 布局对齐"; exit 0; }
+    if grep -q "suki-builder: keep struct module layout" "$f"; then
+      exit 0
+    fi
+    if ! python3 - "$f" <<'PYEOF'
+import re, sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8', errors='replace').read()
+
+pat_cfi = re.compile(r'#ifdef\s+CONFIG_CFI_CLANG\s*\n(\s*)cfi_check_fn(\s+)cfi_check;\s*\n#endif')
+m = pat_cfi.search(s)
+if not m:
+    sys.exit(2)
+rep_cfi = ('#ifdef CONFIG_CFI_CLANG\n' + m.group(1) + 'cfi_check_fn' + m.group(2) + 'cfi_check;\n'
+           '#else\n' + m.group(1) + 'void *cfi_check; /* suki-builder: keep struct module layout */\n#endif')
+s = s[:m.start()] + rep_cfi + s[m.end():]
+
+pat_btf = re.compile(r'#ifdef\s+CONFIG_DEBUG_INFO_BTF_MODULES\s*\n(\s*unsigned int btf_data_size;\s*\n\s*void\s*\*btf_data;\s*\n)#endif')
+m = pat_btf.search(s)
+if not m:
+    sys.exit(3)
+rep_btf = (m.group(1) + '\t/* suki-builder: keep struct module layout (btf_data) */\n')
+s = s[:m.start()] + rep_btf + s[m.end():]
+
+open(p, 'w', encoding='utf-8', newline='\n').write(s)
+PYEOF
+    then
+      warn "module.h 中未找到预期的 CFI/BTF 字段定义, struct module 布局对齐失败"
+      exit 1
+    fi
+    if grep -q "suki-builder: keep struct module layout" "$f"; then
+      ok "已对齐 struct module 布局 (保留 cfi_check / btf_data 字段, 匹配原厂 vendor 模块)"
+    else
+      warn "struct module 布局对齐补丁未生效"
+      exit 1
     fi
   )
 }
@@ -2942,6 +3002,7 @@ main() {
   info "SukiSU Nova 版本: $KSU_VERSION"
   ksu_compat_fixups
   patch_module_crc_check
+  patch_module_struct_layout || die "struct module 布局对齐失败 (原厂 vendor 模块 init 会因偏移错位被跳过)"
   patch_vendor_module_compat
   integrate_susfs
   pick_defconfig
