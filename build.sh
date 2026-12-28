@@ -2500,11 +2500,12 @@ build_kernel() {
     if [ -d "$ksu_mod" ] && make "${args[@]}" M="$ksu_mod" MO="$OUT_DIR/drivers/kernelsu" modules 2>&1 | tee -a "$LOG_FILE"; then
       info "kernelsu 模块单独编译完成"
     else
-      warn "kernelsu 模块单独编译失败, 回退全量 make modules 重试..."
-      mkdir -p "$OUT_DIR/drivers/kernelsu"
-      if ! make "${args[@]}" modules 2>&1 | tee -a "$LOG_FILE"; then
-        die_log "$LOG_FILE" "模块编译失败"
+      # 非 GKI 手机厂商内核通常不导出 LKM 所需符号 (GKI 专有的 selinux_state / avc_ss_reset /
+      # sidtab_search_entry / path_umount ...), 导致 modpost 报大量 undefined; 此时应改用内置模式。
+      if grep -q 'modpost:.*undefined' "$LOG_FILE" 2>/dev/null; then
+        die "kernelsu.ko 链接失败: 当前内核未导出 LKM 所需符号 (非 GKI 厂商内核常见)。请改用 --ksu-mode y 内置模式编译/刷入, 不要再使用 --ksu-mode m"
       fi
+      die_log "$LOG_FILE" "模块编译失败"
     fi
     if [ ! -f "$ksu_ko" ]; then
       # 兜底: 外部模块构建未指定 MO 时可能把 .ko 落在源码/模块目录
