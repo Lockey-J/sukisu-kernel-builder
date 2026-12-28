@@ -2625,6 +2625,12 @@ package_output() {
   rm -rf "$PKG_DIR"
   mkdir -p "$PKG_DIR"
   ( cd "$AK3_DIR" && tar cf - --exclude=.git . ) | ( cd "$PKG_DIR" && tar xf - )
+  # SukiSU 管理器内置刷入时 POSTINSTALL=<app files>/kernel_flash 且 tmp 尚未创建,
+  # AK3 update-binary 的 cleanup 直接 cd $AKHOME/.. 会报 No such file; 补 mkdir 避免误导性报错
+  if [ -f "$PKG_DIR/META-INF/com/google/android/update-binary" ]; then
+    sed -i 's|^  cd \$AKHOME/\.\./;|  mkdir -p "$AKHOME/.." 2>/dev/null; cd "$AKHOME/.." 2>/dev/null;|' \
+      "$PKG_DIR/META-INF/com/google/android/update-binary"
+  fi
   # 内核镜像
   local img=""
   if [ -f "$OUT_DIR/arch/arm64/boot/Image.gz" ]; then
@@ -2673,7 +2679,7 @@ supported.patchlevels=
 block=auto;
 is_slot_device=auto;
 ramdisk_compression=auto;
-. /tmp/anykernel/tools/ak3-core.sh;
+. tools/ak3-core.sh;
 split_boot;
 flash_boot;
 flash_dtbo;
