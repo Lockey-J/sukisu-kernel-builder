@@ -2484,10 +2484,35 @@ build_kernel() {
   fi
   if [ "$KSU_MODE" = m ]; then
     info "编译内核模块 (kernelsu.ko) ..."
-    if ! make "${args[@]}" modules 2>&1 | tee -a "$LOG_FILE"; then
-      die_log "$LOG_FILE" "模块编译失败"
+    # LKM 只需要 kernelsu.ko, 但厂商公开树里大量 =m 驱动缺少私有头/源码 (如 tcpc/tcpci.c、
+    # m12 面板), 全量 make modules 会被这些无关驱动编译失败卡死。按 SukiSU 官方 LKM 方式
+    # 只把模块目录 M=drivers/kernelsu 当外部模块单独编译, 产物输出到原路径。
+    local ksu_mod="$KERNEL_DIR/drivers/kernelsu"
+    local ksu_ko="$OUT_DIR/drivers/kernelsu/kernelsu.ko"
+    if [ -e "$ksu_mod" ] && command -v readlink >/dev/null 2>&1; then
+      ksu_mod="$(readlink -f "$ksu_mod" 2>/dev/null || echo "$ksu_mod")"
     fi
-    if [ ! -f "$OUT_DIR/drivers/kernelsu/kernelsu.ko" ]; then
+    # 外部模块构建从 objtree/Module.symvers 读取导出符号与 CRC; 仅编过 Image 时该文件尚未生成,
+    # vmlinux.symvers 已包含 vmlinux 全部导出符号, 复制为 Module.symvers 即可满足 kernelsu.ko。
+    if [ ! -f "$OUT_DIR/Module.symvers" ] && [ -f "$OUT_DIR/vmlinux.symvers" ]; then
+      cp -f "$OUT_DIR/vmlinux.symvers" "$OUT_DIR/Module.symvers" || true
+    fi
+    if [ -d "$ksu_mod" ] && make "${args[@]}" M="$ksu_mod" MO="$OUT_DIR/drivers/kernelsu" modules 2>&1 | tee -a "$LOG_FILE"; then
+      info "kernelsu 模块单独编译完成"
+    else
+      warn "kernelsu 模块单独编译失败, 回退全量 make modules 重试..."
+      mkdir -p "$OUT_DIR/drivers/kernelsu"
+      if ! make "${args[@]}" modules 2>&1 | tee -a "$LOG_FILE"; then
+        die_log "$LOG_FILE" "模块编译失败"
+      fi
+    fi
+    if [ ! -f "$ksu_ko" ]; then
+      # 兜底: 外部模块构建未指定 MO 时可能把 .ko 落在源码/模块目录
+      for _cand in "$KERNEL_DIR/KernelSU/kernel/kernelsu.ko" "$ksu_mod/kernelsu.ko"; do
+        if [ -f "$_cand" ]; then mkdir -p "$(dirname "$ksu_ko")"; cp -f "$_cand" "$ksu_ko"; break; fi
+      done
+    fi
+    if [ ! -f "$ksu_ko" ]; then
       warn "未找到 kernelsu.ko! 请确认 CONFIG_KSU=m 已生效"
     fi
   fi
