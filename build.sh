@@ -2266,11 +2266,16 @@ toolchain_make_args() {
        || { [ -n "$kmaj" ] && [ "$kmaj" -gt 5 ]; } \
        || { [ -n "$kmaj" ] && [ "$kmaj" -eq 5 ] && [ "$kmin" -ge 10 ]; }; then
       a+=(LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- CC="${CCW}$CLANG_DIR/bin/clang")
-      # 老厂商树即使使用 LLVM=1 也可能包含绝对重定位；优先显式使用 GCC 镜像中的 GNU ld。
-      if [ -x "$GCC64_DIR/bin/aarch64-linux-android-ld.bfd" ]; then
-        a+=(LD="$GCC64_DIR/bin/aarch64-linux-android-ld.bfd")
-      elif [ -x "$GCC64_DIR/bin/aarch64-linux-android-ld" ]; then
-        a+=(LD="$GCC64_DIR/bin/aarch64-linux-android-ld")
+      # 5.10+ GKI 树默认使用 LLVM=1 原生 ld.lld: 只有这样 Kconfig 才会置 LD_IS_LLD=y,
+      # 进而开启 CONFIG_ARM64_PTR_AUTH_KERNEL / CONFIG_ARM64_BTI_KERNEL, 否则原厂 .ko
+      # (带 paciasp/autiasp) 运行时 autiasp 校验失败触发 FPAC Oops。
+      # 仅当树确实含 ld.lld 无法处理的绝对重定位时才用 SKB_FORCE_GNU_LD=1 回退 GNU ld。
+      if [ "${SKB_FORCE_GNU_LD:-0}" = 1 ]; then
+        if [ -x "$GCC64_DIR/bin/aarch64-linux-android-ld.bfd" ]; then
+          a+=(LD="$GCC64_DIR/bin/aarch64-linux-android-ld.bfd")
+        elif [ -x "$GCC64_DIR/bin/aarch64-linux-android-ld" ]; then
+          a+=(LD="$GCC64_DIR/bin/aarch64-linux-android-ld")
+        fi
       fi
     else
       a+=(CC="${CCW}$CLANG_DIR/bin/clang" CLANG_TRIPLE=aarch64-linux-gnu-)
