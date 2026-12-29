@@ -2562,6 +2562,14 @@ make_config() {
   if ! "${MK[@]}" olddefconfig >>"$LOG_FILE" 2>&1; then
     die_log "$LOG_FILE" "olddefconfig 失败"
   fi
+  # 小米 MTK 树的 HW_RANDOM_SECURE 默认 default HW_RANDOM(=y) 会被内置进内核,
+  # 但设备 vendor_boot ramdisk 自带 sec-rng.ko, init 第一阶段 insmod 报
+  # "Driver 'sec_rng' is already registered" 并退出 panic。关闭内置让位给原厂模块。
+  if [ "$SEL_GKI" != 1 ] && grep -q '^CONFIG_HW_RANDOM_SECURE=y' "$OUT_DIR/.config" 2>/dev/null; then
+    $SC -d HW_RANDOM_SECURE >/dev/null 2>&1 || true
+    info "兼容设置: 关闭内置 CONFIG_HW_RANDOM_SECURE (原厂 sec-rng.ko 需自行注册)"
+    "${MK[@]}" olddefconfig >>"$LOG_FILE" 2>&1 || die_log "$LOG_FILE" "olddefconfig 失败 (HW_RANDOM_SECURE 收尾)"
+  fi
   # olddefconfig 可能因 select/default 重新打开损坏的 ECDSA ASN.1 配置，最终配置后再次强制关闭。
   if [ "$SEL_DEVICE_ID" = gold ] || { [ -f "$KERNEL_DIR/crypto/Makefile" ] && ! grep -qE 'asn1_compiler|%\.asn1\.h' "$KERNEL_DIR/crypto/Makefile"; }; then
     $SC -d CRYPTO_ECDSA >/dev/null 2>&1 || true
