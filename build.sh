@@ -1747,6 +1747,28 @@ PYEOF
   )
 }
 
+# 诊断: 强制打印用户态致命信号 (即使进程自带 SIGSEGV handler 也打印),
+# 输出 pc/lr/sp 与映射到 VMA 的库名, 便于从 pstore 定位用户态崩溃点。
+patch_user_fault_trace() {
+  local f="$KERNEL_DIR/arch/arm64/kernel/traps.c"
+  [ -f "$f" ] || { warn "未找到 arch/arm64/kernel/traps.c, 跳过用户态异常追踪补丁"; return 0; }
+  python3 - "$f" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8', errors='replace').read()
+if 'suki-builder: force print user fault' in s:
+    print('[OK] user fault trace already patched')
+    sys.exit(0)
+old = "\t/* Leave if the signal won't be shown */\n\tif (!show_unhandled_signals ||\n\t    !unhandled_signal(tsk, signo) ||\n\t    !__ratelimit(&rs))\n\t\treturn;\n"
+new = "\t/* suki-builder: force print user fault (diagnostic) */\n\t{\n\t\tbool suki_force = (signo == SIGSEGV || signo == SIGILL || signo == SIGBUS);\n\t\tif (!suki_force && (!show_unhandled_signals ||\n\t\t    !unhandled_signal(tsk, signo) ||\n\t\t    !__ratelimit(&rs)))\n\t\t\treturn;\n\t}\n"
+if old not in s:
+    sys.exit('[!] arm64_show_signal anchor not found')
+s = s.replace(old, new)
+open(p, 'w', encoding='utf-8', newline='\n').write(s)
+print('[OK] user fault trace patched')
+PYEOF
+}
+
 # 集成后的 SukiSU 源码兼容修复 (依赖 KVER, 须在 detect_kver + integrate_sukisu 之后调用)
 ksu_compat_fixups() {
   local kd="$KERNEL_DIR/drivers/kernelsu"
@@ -3017,6 +3039,7 @@ main() {
   patch_module_crc_check
   patch_module_struct_layout || die "struct module 布局对齐失败 (原厂 vendor 模块 init 会因偏移错位被跳过)"
   patch_vendor_module_compat
+  patch_user_fault_trace
   integrate_susfs
   pick_defconfig
   info "使用 defconfig: $DEFCONFIG"
